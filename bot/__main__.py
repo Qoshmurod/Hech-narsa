@@ -6,12 +6,12 @@ from aiogram.client.default import DefaultBotProperties
 from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.client.telegram import TelegramAPIServer
 from aiogram.enums import ParseMode
-from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import BotCommand
 
 from .config import load_config
-from .handlers import router
-from .middleware import AccessMiddleware
+from .handlers import routers
+from .middleware import AccessMiddleware, UserLockMiddleware
+from .storage import JsonStorage
 
 
 async def main() -> None:
@@ -28,15 +28,17 @@ async def main() -> None:
         logging.warning("TELEGRAM_API_URL is not set: Telegram limits files to 20 MB in / 50 MB out.")
 
     bot = Bot(cfg.token, session=session, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
-    dp = Dispatcher(storage=MemoryStorage(), data_dir=cfg.data_dir, limits=cfg.limits)
-    access = AccessMiddleware(cfg.allowed_users)
-    dp.message.outer_middleware(access)
-    dp.callback_query.outer_middleware(access)
-    dp.include_router(router)
+    dp = Dispatcher(storage=JsonStorage(cfg.data_dir / "sessions.json"), data_dir=cfg.data_dir, limits=cfg.limits)
+    access, lock = AccessMiddleware(cfg.allowed_users), UserLockMiddleware()
+    for observer in (dp.message, dp.callback_query):
+        observer.outer_middleware(access)
+        observer.outer_middleware(lock)
+    dp.include_routers(*routers)
 
     await bot.set_my_commands([
         BotCommand(command="start", description="Bosh menyu"),
         BotCommand(command="help", description="Yordam"),
+        BotCommand(command="cancel", description="Joriy ishni bekor qilish"),
     ])
     await dp.start_polling(bot)
 

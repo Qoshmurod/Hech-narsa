@@ -2,25 +2,36 @@
 
 A Telegram bot that packs documents — meeting minutes, Excel reports and any other files — into a single ZIP archive, with every file named the way the user wants.
 
-## How it works
+## Features
 
+**Create a ZIP**
 1. `/start` — the bot greets the user and asks what help is needed.
 2. **📦 Yangi ZIP yaratish** — the user names the ZIP (e.g. `2026 Noyabr oylik hisobot`).
-3. The user sends files one at a time. After each file the bot asks what it should be called inside the ZIP:
+3. The user sends files — one at a time or several at once. Files wait in a queue and the bot asks, one by one, what each should be called inside the ZIP:
    - the original extension (`.docx`, `.xlsx`, ...) is added automatically;
    - a slash puts the file in a folder: `Bayonnomalar/Noyabr bayoni`;
-   - **📎 Asl nomini qoldirish** keeps the original file name.
-4. **📋 Ro'yxat** shows the contents and lets the user remove files; **✅ ZIPni yaratish** builds the archive and sends it back.
-5. **📂 Mening ZIP arxivlarim** lists previously created archives and re-sends any of them.
+   - **📎 Asl nomini qoldirish** keeps the original name, **📎 Hammasiga asl nomini qoldirish** does it for the whole queue;
+   - **🗑 Bu faylni qo'shmaslik** drops a file sent by mistake.
+4. **📋 Ro'yxat** shows the contents; tapping a file lets the user rename or remove it.
+5. **✅ ZIPni saqlash** builds the archive, stores it and sends it back.
 
-Example result:
+**📂 Stored archives** — for each archive: download, view contents with sizes, add more files, rename, delete (with confirmation).
+
+**🗂 Merge (yearly archive)** — tick several stored ZIPs (e.g. the 12 months of a year) and get one archive where each ZIP sits in its own folder:
 
 ```
-2026 Noyabr oylik hisobot.zip
-├── Bayonnomalar/Noyabr yig'ilish bayoni.docx
-├── Moliyaviy hisobot.xlsx
-└── Kadrlar hisoboti.xlsx
+2026 yillik hisobot.zip
+├── 2026 Yanvar/Bayonnomalar/Yanvar bayoni.docx
+├── 2026 Yanvar/Moliyaviy hisobot.xlsx
+├── 2026 Fevral/...
+└── ...
 ```
+
+**Reliability**
+- Unfinished sessions are saved to `DATA_DIR/sessions.json` and survive a bot restart.
+- Updates from one user are processed one at a time, so files sent together as an album never overwrite each other.
+- Duplicate names inside a ZIP get ` (2)`, ` (3)`...; characters Windows forbids are replaced; Uzbek apostrophes are kept.
+- `ALLOWED_USERS` restricts the bot to specific Telegram accounts.
 
 ## Setup
 
@@ -50,7 +61,7 @@ cp .env.example .env   # fill in BOT_TOKEN
 python -m bot
 ```
 
-In this mode the 20 MB / 50 MB limits apply: files over 20 MB are rejected, and an archive larger than 50 MB is sent as several ZIPs (`Name (1-qism).zip`, `Name (2-qism).zip`, ...).
+In this mode the 20 MB / 50 MB limits apply: files over 20 MB are rejected, and an archive larger than 50 MB is sent as several standalone ZIPs (`Name (1-qism).zip`, `Name (2-qism).zip`, ...). The stored archive itself always stays whole.
 
 | Variable | Required | Description |
 |---|---|---|
@@ -62,7 +73,7 @@ In this mode the 20 MB / 50 MB limits apply: files over 20 MB are rejected, and 
 
 ## Notes
 
-- An unfinished session is kept in memory, so it is lost if the bot restarts; finished archives are stored on disk in `DATA_DIR/archives/<user id>/`.
+- Archives are stored on disk in `DATA_DIR/archives/<user id>/`; back up the `data` folder to keep them.
 - Archives are written with ZIP64, so sizes above 4 GB are not a problem for the format itself.
 
 ## Tests
