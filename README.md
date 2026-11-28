@@ -24,22 +24,46 @@ Example result:
 
 ## Setup
 
+### Recommended: Docker with a local Bot API server (files up to 2000 MB)
+
+Monthly archives can exceed 100 MB. The public Telegram Bot API lets bots receive files only up to **20 MB** and send only up to **50 MB**. A self-hosted [Telegram Bot API server](https://github.com/tdlib/telegram-bot-api) raises both limits to **2000 MB**, and `docker-compose.yml` runs it next to the bot.
+
+1. Get `api_id` and `api_hash` at https://my.telegram.org → *API development tools*.
+2. Create the config and fill in `BOT_TOKEN`, `TELEGRAM_API_ID` and `TELEGRAM_API_HASH`:
+   ```bash
+   cp .env.example .env
+   ```
+3. If the bot ran on the public API before, log it out there once (a bot can be served by only one API server):
+   ```bash
+   curl https://api.telegram.org/bot<BOT_TOKEN>/logOut
+   ```
+4. Start everything:
+   ```bash
+   docker compose up -d --build
+   ```
+
+### Without a local server
+
 ```bash
 pip install -r requirements.txt
-cp .env.example .env   # then put your @BotFather token into BOT_TOKEN
+cp .env.example .env   # fill in BOT_TOKEN
 python -m bot
 ```
+
+In this mode the 20 MB / 50 MB limits apply: files over 20 MB are rejected, and an archive larger than 50 MB is sent as several ZIPs (`Name (1-qism).zip`, `Name (2-qism).zip`, ...).
 
 | Variable | Required | Description |
 |---|---|---|
 | `BOT_TOKEN` | yes | Bot token from @BotFather |
+| `TELEGRAM_API_ID`, `TELEGRAM_API_HASH` | for Docker | Credentials for the local Bot API server |
+| `TELEGRAM_API_URL` | no | Local Bot API server URL; set automatically by `docker-compose.yml` |
 | `ALLOWED_USERS` | no | Comma-separated Telegram user IDs allowed to use the bot; empty means everyone |
 | `DATA_DIR` | no | Storage folder for uploads and archives (default `data`) |
 
-## Limits
+## Notes
 
-- Telegram lets bots download files up to **20 MB** and send files up to **50 MB**.
 - An unfinished session is kept in memory, so it is lost if the bot restarts; finished archives are stored on disk in `DATA_DIR/archives/<user id>/`.
+- Archives are written with ZIP64, so sizes above 4 GB are not a problem for the format itself.
 
 ## Tests
 

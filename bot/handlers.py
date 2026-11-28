@@ -11,7 +11,8 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, FSInputFile, Message
 
 from . import keyboards as kb
-from .archiver import build_zip
+from .archiver import build_zip, split_items
+from .config import MB, Limits
 from .naming import inner_path, unique, zip_file_name
 from .states import ZipFlow
 
@@ -19,8 +20,7 @@ def escape(text: str) -> str:
     return html.escape(text, quote=False)
 
 
-MAX_DOWNLOAD = 20 * 1024 * 1024  # Bot API limit for files a bot can download
-MAX_UPLOAD = 50 * 1024 * 1024    # Bot API limit for files a bot can send
+SEND_TIMEOUT = 1800  # seconds; big archives take a while to upload
 
 GREETING = (
     "Assalomu alaykum! 👋\n\n"
@@ -38,7 +38,6 @@ HELP = (
     "5. «✅ ZIPni yaratish» ni bosing\n\n"
     "💡 Papka ichiga joylash: <code>Bayonnomalar/Noyabr bayoni</code>\n"
     "💡 Kengaytma (.xlsx, .docx) o'zi qo'shiladi\n"
-    "⚠️ Bitta fayl hajmi 20 MB dan oshmasin\n\n"
     "/start — bosh menyu"
 )
 
@@ -87,9 +86,13 @@ async def cmd_start(message: Message, state: FSMContext, data_dir: Path) -> None
     await message.answer(GREETING, reply_markup=kb.main_menu())
 
 
+def _help(limits: Limits) -> str:
+    return HELP.replace("/start", f"⚠️ Bitta fayl hajmi {limits.download // MB} MB dan oshmasin\n\n/start", 1)
+
+
 @router.message(Command("help"))
-async def cmd_help(message: Message) -> None:
-    await message.answer(HELP)
+async def cmd_help(message: Message, limits: Limits) -> None:
+    await message.answer(_help(limits))
 
 
 @router.callback_query(F.data == "menu:home")
@@ -99,8 +102,8 @@ async def menu_home(cb: CallbackQuery) -> None:
 
 
 @router.callback_query(F.data == "menu:help")
-async def menu_help(cb: CallbackQuery) -> None:
-    await cb.message.answer(HELP, reply_markup=kb.main_menu())
+async def menu_help(cb: CallbackQuery, limits: Limits) -> None:
+    await cb.message.answer(_help(limits), reply_markup=kb.main_menu())
     await cb.answer()
 
 
@@ -130,7 +133,7 @@ async def menu_archives(cb: CallbackQuery, data_dir: Path) -> None:
 
 
 @router.callback_query(F.data.startswith("arc:"))
-async def send_archive(cb: CallbackQuery, data_dir: Path) -> None:
+async def send_archive(cb: CallbackQuery, bot: Bot, data_dir: Path) -> None:
     key = cb.data.removeprefix("arc:")
     folder = _archive_dir(data_dir, cb.from_user.id)
     match = next((p for p in folder.glob("*.zip") if _key(p.name) == key), None) if folder.exists() else None
@@ -138,7 +141,10 @@ async def send_archive(cb: CallbackQuery, data_dir: Path) -> None:
         await cb.answer("Arxiv topilmadi.", show_alert=True)
         return
     await cb.answer()
-    await cb.message.answer_document(FSInputFile(match, filename=match.name))
+    await cb.message.answer("⏳ Yuborilmoqda...")
+    await bot.send_document(
+        cb.message.chat.id, FSInputFile(match, filename=match.name), request_timeout=SEND_TIMEOUT
+    )
 
 
 # ---------- ZIP name ----------
@@ -168,15 +174,19 @@ async def zip_name_not_text(message: Message) -> None:
 # ---------- collecting files ----------
 
 @router.message(ZipFlow.collecting, F.document)
-async def got_document(message: Message, state: FSMContext, bot: Bot, data_dir: Path) -> None:
+async def got_document(message: Message, state: FSMContext, bot: Bot, data_dir: Path, limits: Limits) -> None:
     doc = message.document
-    if doc.file_size and doc.file_size > MAX_DOWNLOAD:
-        await message.answer("❗ Fayl 20 MB dan katta. Telegram botlari bunday faylni yuklab ololmaydi.")
+    if doc.file_size and doc.file_size > limits.download:
+        await message.answer(
+            f"❗ Fayl {limits.download // MB} MB dan katta, bot uni qabul qila olmaydi.\n"
+            "Katta fayllar uchun botni mahalliy Bot API server bilan ishga tushiring (README'ga qarang)."
+        )
         return
+    await message.answer("⏳ Yuklab olinmoqda...")
     folder = _tmp_dir(data_dir, message.from_user.id)
     folder.mkdir(parents=True, exist_ok=True)
     dest = folder / uuid.uuid4().hex
-    await bot.download(doc, destination=dest)
+    await bot.download(doc, destination=dest, timeout=SEND_TIMEOUT)
 
     original = doc.file_name or "fayl"
     ext = Path(original).suffix
@@ -287,9 +297,9 @@ async def delete_item(cb: CallbackQuery, state: FSMContext) -> None:
 
 
 @router.callback_query(ZipFlow.collecting, F.data == "zip:done")
-async def finish(cb: CallbackQuery, state: FSMContext, data_dir: Path) -> None:
+async def finish(cb: CallbackQuery, state: FSMContext, bot: Bot, data_dir: Path, limits: Limits) -> None:
     data = await state.get_data()
-    items = data.get("items", [])
+    items = [(Path(i["path"]), i["name"]) for i in data.get("items", [])]
     if not items:
         await cb.answer("Hali birorta fayl qo'shilmadi.", show_alert=True)
         return
@@ -298,16 +308,37 @@ async def finish(cb: CallbackQuery, state: FSMContext, data_dir: Path) -> None:
 
     out_dir = _archive_dir(data_dir, cb.from_user.id)
     existing = [p.name for p in out_dir.glob("*.zip")] if out_dir.exists() else []
-    zip_name = unique(data["zip_name"], existing)
-    target = out_dir / zip_name
-    await asyncio.to_thread(build_zip, target, [(Path(i["path"]), i["name"]) for i in items])
+    base = unique(data["zip_name"], existing)
+
+    total = sum(src.stat().st_size for src, _ in items)
+    budget = limits.upload - 2 * MB  # room for ZIP headers
+    groups = [items] if total <= budget else split_items(items, budget)
+    if len(groups) == 1:
+        targets = [(out_dir / base, items)]
+    else:
+        stem = base.removesuffix(".zip")
+        targets = [(out_dir / f"{stem} ({n}-qism).zip", g) for n, g in enumerate(groups, 1)]
+        await cb.message.answer(
+            f"ℹ️ Fayllar jami {total / MB:.0f} MB. Telegram bot {limits.upload // MB} MB dan katta faylni "
+            f"yubora olmaydi, shuning uchun ZIP {len(groups)} qismga bo'lindi.\n"
+            "Bitta butun ZIP uchun botni mahalliy Bot API server bilan ishga tushiring (README'ga qarang)."
+        )
+
+    for target, group in targets:
+        await asyncio.to_thread(build_zip, target, group)
     await _discard(state, data_dir, cb.from_user.id)
 
-    caption = f"✅ Tayyor!\n\n{_render(zip_name, [i['name'] for i in items])}"
-    if target.stat().st_size > MAX_UPLOAD:
-        await cb.message.answer(caption + "\n\n⚠️ ZIP 50 MB dan katta, Telegram orqali yuborib bo'lmaydi.")
-    else:
-        await cb.message.answer_document(FSInputFile(target, filename=zip_name), caption=caption[:1024])
+    for target, group in targets:
+        caption = f"✅ Tayyor!\n\n{_render(target.name, [n for _, n in group])}"
+        if target.stat().st_size > limits.upload:
+            await cb.message.answer(caption + f"\n\n⚠️ Bu qism {limits.upload // MB} MB dan katta, yuborib bo'lmadi.")
+            continue
+        await bot.send_document(
+            cb.message.chat.id,
+            FSInputFile(target, filename=target.name),
+            caption=caption[:1024],
+            request_timeout=SEND_TIMEOUT,
+        )
     await cb.message.answer("Yana nima yordam kerak?", reply_markup=kb.main_menu())
 
 
