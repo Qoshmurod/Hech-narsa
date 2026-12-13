@@ -20,6 +20,7 @@ Cyrillic is converted letter by letter with the usual rules: `е` → `ye` at th
   - `.doc`, `.rtf`, `.odt`, `.xls`, `.ods`, `.ppt`, `.odp` — converted through LibreOffice and returned in the same format.
   - `.txt`, `.md`, `.csv`, `.html`, `.srt`, `.vtt`, `.ass` — HTML tags, `<script>`/`<style>`, subtitle timecodes and styling, and Markdown code are left alone. Old Windows Cyrillic (cp1251) files are detected; the result is UTF-8.
   - The file name is converted too.
+- **Times New Roman, 14 pt button** — under every converted Word document (`.docx`, `.doc`, `.rtf`, `.odt`) the bot offers a button that sets all text to Times New Roman, 14 pt (body, headings, tables, headers/footers, footnotes) and sends the file again. Bold, italics and the rest of the formatting stay; symbol fonts (Wingdings, Symbol) are left alone. Without pressing it the original fonts are kept. Buttons are remembered in memory, so after a bot restart older buttons ask for the file again.
 - **`/hisob text`** — number of characters (with and without spaces), words and sentences. Also works as a reply to any message.
 - **Inline mode** — type `@your_bot text` in any chat.
 
@@ -67,6 +68,7 @@ The `.doc` round-trip test is skipped when LibreOffice is not installed.
 bot/
   translit.py   # the converter and /hisob statistics
   files.py      # file formats
+  fonts.py      # the Times New Roman 14 pt button
   handlers.py   # Telegram handlers
   texts.py      # bot messages
   config.py     # environment variables

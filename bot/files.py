@@ -238,7 +238,8 @@ async def _soffice(src: Path, outdir: Path, target: str, workdir: Path) -> Path:
     return result
 
 
-async def convert_legacy(src: Path, dst: Path, workdir: Path) -> None:
+async def via_ooxml(src: Path, dst: Path, workdir: Path, transform: Callable[[Path, Path, str], None]) -> None:
+    """Turn src into Office Open XML with LibreOffice, apply transform(in, out, kind), turn it back."""
     kind, back_filter = LEGACY_EXTS[src.suffix.lower()]
     step1 = workdir / "step1"
     step2 = workdir / "step2"
@@ -246,10 +247,14 @@ async def convert_legacy(src: Path, dst: Path, workdir: Path) -> None:
     for d in (step1, step2, step3):
         d.mkdir()
     ooxml = await _soffice(src, step1, kind, workdir)
-    converted = step2 / f"{src.stem}.{kind}"
-    await asyncio.to_thread(convert_ooxml, ooxml, converted, kind)
-    result = await _soffice(converted, step3, back_filter, workdir)
+    changed = step2 / f"{src.stem}.{kind}"
+    await asyncio.to_thread(transform, ooxml, changed, kind)
+    result = await _soffice(changed, step3, back_filter, workdir)
     shutil.move(result, dst)
+
+
+async def convert_legacy(src: Path, dst: Path, workdir: Path) -> None:
+    await via_ooxml(src, dst, workdir, convert_ooxml)
 
 
 # --------------------------------------------------------------------------- entry point

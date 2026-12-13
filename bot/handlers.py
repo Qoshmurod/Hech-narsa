@@ -1,16 +1,21 @@
-"""Telegram handlers: text, files, /hisob and inline mode."""
+"""Telegram handlers: text, files, the font button, /hisob and inline mode."""
 
 from __future__ import annotations
 
 import logging
+import secrets
 import shutil
 import tempfile
+from collections import OrderedDict
 from pathlib import Path
 
 from aiogram import Bot, F, Router
 from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.types import (
+    CallbackQuery,
     FSInputFile,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
     InlineQuery,
     InlineQueryResultArticle,
     InputTextMessageContent,
@@ -19,12 +24,31 @@ from aiogram.types import (
 
 from bot import texts
 from bot.files import SUPPORTED_EXTS, ConversionError, convert_file
+from bot.fonts import WORD_EXTS, set_font_file
 from bot.translit import convert, text_stats
 
 log = logging.getLogger(__name__)
 router = Router()
 
 TELEGRAM_LIMIT = 4096
+
+FONT_CALLBACK = "font:"
+# Converted Word files the font button can still be pressed for: token -> (file_id, file name).
+# Kept in memory, newest last; after a restart the old buttons answer "expired".
+_font_jobs: OrderedDict[str, tuple[str, str]] = OrderedDict()
+FONT_JOBS_MAX = 5000
+
+
+def remember_font_job(token: str, file_id: str, filename: str) -> None:
+    _font_jobs[token] = (file_id, filename)
+    while len(_font_jobs) > FONT_JOBS_MAX:
+        _font_jobs.popitem(last=False)
+
+
+def font_keyboard(token: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[[InlineKeyboardButton(text=texts.FONT_BUTTON, callback_data=FONT_CALLBACK + token)]]
+    )
 
 
 def split_message(text: str, limit: int = TELEGRAM_LIMIT) -> list[str]:
@@ -91,7 +115,14 @@ async def on_document(message: Message, bot: Bot, max_file_mb: int) -> None:
         src = workdir / f"input{Path(name).suffix.lower()}"
         await bot.download(doc, destination=src)
         result = await convert_file(src, name)
-        await message.answer_document(FSInputFile(result, filename=result.name), caption=texts.DONE)
+        token = secrets.token_urlsafe(9) if result.suffix.lower() in WORD_EXTS else None
+        sent = await message.answer_document(
+            FSInputFile(result, filename=result.name),
+            caption=texts.DONE,
+            reply_markup=font_keyboard(token) if token else None,
+        )
+        if token and sent.document:
+            remember_font_job(token, sent.document.file_id, result.name)
         await status.delete()
     except ConversionError as exc:
         log.warning("conversion failed for %s: %s", name, exc)
@@ -99,6 +130,30 @@ async def on_document(message: Message, bot: Bot, max_file_mb: int) -> None:
     except Exception:
         log.exception("unexpected error for %s", name)
         await status.edit_text(texts.FAILED)
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
+
+
+@router.callback_query(F.data.startswith(FONT_CALLBACK))
+async def on_font_button(callback: CallbackQuery, bot: Bot) -> None:
+    job = _font_jobs.pop(callback.data.removeprefix(FONT_CALLBACK), None)
+    message = callback.message
+    if job is None or not isinstance(message, Message):
+        await callback.answer(texts.FONT_EXPIRED, show_alert=True)
+        return
+    file_id, name = job
+    await callback.answer(texts.FONT_WORKING)
+    await message.edit_reply_markup(reply_markup=None)  # one press is enough
+
+    workdir = Path(tempfile.mkdtemp(prefix="font-"))
+    try:
+        src = workdir / f"input{Path(name).suffix.lower()}"
+        await bot.download(file_id, destination=src)
+        result = await set_font_file(src, name)
+        await message.answer_document(FSInputFile(result, filename=name), caption=texts.FONT_DONE)
+    except Exception:
+        log.exception("font change failed for %s", name)
+        await message.answer(texts.FAILED)
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
 

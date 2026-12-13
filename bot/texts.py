@@ -29,4 +29,9 @@ HISOB = (
     "Gaplar: <b>{sentences}</b>"
 )
 
+FONT_BUTTON = "🔤 Times New Roman, 14 pt qilish"
+FONT_WORKING = "Shrift oʻzgartirilmoqda…"
+FONT_DONE = "✅ Yangi alifboda, Times New Roman, 14 pt"
+FONT_EXPIRED = "Bu tugmaning muddati oʻtgan. Faylni qaytadan yuboring."
+
 INLINE_TITLE = "Yangi alifboda"
